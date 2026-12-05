@@ -31,6 +31,7 @@ export type BuilderFeed = {
 };
 
 const feedsRoot = path.join(process.cwd(), "feeds");
+const repositoryHeading = "GitHub / Repo Radar";
 
 function slugify(input: string) {
   return input
@@ -164,19 +165,51 @@ function parseItems(markdown: string, heading: string, titleLabel: string, descr
     .filter((item) => item.title);
 }
 
-function parseContext(markdown: string) {
+function tableCells(line: string) {
+  const row = line.trim();
+  if (!row.startsWith("|") || !row.endsWith("|")) return [];
+  return row.slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, "|").trim());
+}
+
+function parseRepositoryTable(markdown: string) {
+  const lines = section(markdown, repositoryHeading).split("\n");
+  const start = lines.findIndex((line, index) => {
+    const headings = tableCells(line);
+    const separator = tableCells(lines[index + 1] ?? "");
+    return headings[0] === "Repository" && headings.at(-1) === "Why study it"
+      && separator.length === headings.length && separator.every((cell) => /^:?-{3,}:?$/.test(cell));
+  });
+  const items: BuilderItem[] = [];
+  if (start === -1) return { items, markdown: "" };
+
+  const headings = tableCells(lines[start]);
+  for (const line of lines.slice(start + 2)) {
+    const cells = tableCells(line);
+    const title = plainText(cells[0] ?? "");
+    const [source] = extractUrls(cells[0] ?? "");
+    if (cells.length !== headings.length || !title || !source) break;
+    const metrics = headings.slice(1, -1).map((label, index) => `${label} ${cells[index + 1]}`);
+    const description = [plainText(cells.at(-1) ?? ""), ...metrics].filter(Boolean).join(" · ");
+    items.push({ title, description, source });
+  }
+
+  return { items, markdown: items.length ? lines.slice(start, start + 2 + items.length).join("\n") : "" };
+}
+
+function parseContext(markdown: string, repositoryTable: string) {
   const context: BuilderFeed["context"] = [];
   const intro = markdown.split(/^## /m)[0].replace(/^# .+\n/, "").trim();
   if (intro) {
     context.push({ title: "Snapshot", paragraphs: [plainText(intro)], sources: [] });
   }
   const structured = new Set([
-    "Top Signals", "X Builder Notes", "GitHub / Repo Radar", "Launch Radar",
+    "Top Signals", "X Builder Notes", repositoryHeading, "Launch Radar",
     "Builder Takeaways",
   ]);
   for (const match of markdown.matchAll(/^## (.+)$/gm)) {
     const title = match[1].trim();
     let content = section(markdown, title);
+    if (title === repositoryHeading && repositoryTable) content = content.replace(repositoryTable, "");
     const isLate = title.startsWith("Late-Breaking AI Signal");
     if (isLate && bulletBlocks(content).length === 0) continue;
     if (structured.has(title) || isLate) {
@@ -219,6 +252,7 @@ function parseFeed(filePath: string): BuilderFeed {
   const fileName = path.basename(filePath, ".md");
   const title = markdown.match(/^# (.+)$/m)?.[1]?.trim() || "George's Builder Radar";
   const { signals, summarySignal } = parseSignals(markdown);
+  const repositoryTable = parseRepositoryTable(markdown);
   const date = fileName.match(/\d{4}-\d{2}-\d{2}/)?.[0] || fileName;
   const summary =
     summarySignal?.why ||
@@ -237,16 +271,16 @@ function parseFeed(filePath: string): BuilderFeed {
     xNotes: parseItems(markdown, "X Builder Notes", "Account / post", [
       "Public-safe read",
     ]),
-    repos: parseItems(markdown, "GitHub / Repo Radar", "Repo", [
-      "Why builders should care",
-      "What it does",
-    ]),
+    repos: [
+      ...parseItems(markdown, repositoryHeading, "Repo", ["Why builders should care", "What it does"]),
+      ...repositoryTable.items,
+    ],
     launches: parseItems(markdown, "Launch Radar", "Product / launch", [
       "Signal",
       "Wedge",
     ]),
     takeaways: parseTakeaways(markdown),
-    context: parseContext(markdown),
+    context: parseContext(markdown, repositoryTable.markdown),
   };
 }
 
